@@ -1,5 +1,7 @@
 package com.finyak4.sms.database;
 
+import com.finyak4.sms.exception.StudentManagementException;
+
 /**
  * Unchecked exception signalling that a database operation could not be completed.
  *
@@ -8,7 +10,7 @@ package com.finyak4.sms.database;
  * types, while the original exception is always preserved as the {@link #getCause() cause}
  * for diagnostics and logging.</p>
  */
-public class DatabaseException extends RuntimeException {
+public class DatabaseException extends StudentManagementException {
 
     /**
      * Creates a new exception with the given detail message.

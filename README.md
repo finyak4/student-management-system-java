@@ -1,47 +1,71 @@
 # Student Management System (Java)
 
-A modular Java Student Management System backed by JDBC and SQLite (with built-in dialect support for MySQL and PostgreSQL).
+A modular, layered Java Student Management System backed by JDBC and SQLite (with built-in dialect support for MySQL and PostgreSQL), comprehensive exception handling, design patterns (Singleton, Factory, Observer, Decorator), and a JUnit 5 test suite — ready for the Swing GUI layer.
 
-## Project Structure (Completed Scope)
+## Project Structure
 
 ```text
-src/main/java/com/finyak4/sms/
-├── domain/
-│   └── Student.java                  # Validated Student domain model
-├── exception/
-│   ├── InvalidAgeException.java
-│   ├── InvalidGradeException.java
-│   └── InvalidNameException.java
-├── database/
-│   ├── ConnectionFactory.java        # Thread-safe JDBC connection abstraction
-│   ├── DatabaseConfig.java           # Immutable connection & pool settings
-│   ├── DatabaseDialect.java          # Vendor abstraction (SQLite, MySQL, PostgreSQL)
-│   ├── DatabaseException.java        # Unchecked persistence exception wrapper
-│   ├── Migration.java                # Versioned, forward-only schema migration record
-│   ├── PooledConnectionFactory.java  # Bounded, semaphore-backed JDBC connection pool
-│   ├── SchemaMigrations.java         # Ordered schema history (V1 tables, V2 indexes)
-│   └── SchemaMigrator.java           # Transactional migration runner & version tracker
-└── repository/
-    ├── StudentManager.java           # Repository contract
-    └── StudentManagerImpl.java       # Thread-safe singleton JDBC implementation
+src/
+├── main/java/com/finyak4/sms/
+│   ├── domain/
+│   │   ├── Course.java                        # Immutable Course record
+│   │   └── Student.java                       # Validated Student domain model
+│   ├── exception/
+│   │   ├── StudentManagementException.java    # Root unchecked application exception
+│   │   ├── ValidationException.java           # Base input validation exception
+│   │   ├── InvalidAgeException.java
+│   │   ├── InvalidGradeException.java
+│   │   ├── InvalidNameException.java
+│   │   ├── DuplicateStudentException.java     # Logical error: duplicate studentID
+│   │   ├── StudentNotFoundException.java      # Logical error: missing studentID
+│   │   ├── CsvTransferException.java          # CSV I/O, parse, or conflict error
+│   │   └── GlobalExceptionHandler.java        # JVM-wide UncaughtExceptionHandler
+│   ├── database/
+│   │   ├── ConnectionFactory.java             # Thread-safe JDBC connection abstraction
+│   │   ├── DatabaseConfig.java                # Immutable connection & pool settings
+│   │   ├── DatabaseDialect.java               # Vendor abstraction (SQLite, MySQL, PostgreSQL)
+│   │   ├── DatabaseException.java             # Persistence exception wrapping SQLException
+│   │   ├── Migration.java                     # Versioned, forward-only schema migration
+│   │   ├── PooledConnectionFactory.java       # Bounded, semaphore-backed JDBC pool
+│   │   ├── SchemaMigrations.java              # Ordered schema history (V1–V4)
+│   │   └── SchemaMigrator.java                # Transactional migration runner
+│   ├── repository/
+│   │   ├── StudentManager.java                # Repository contract
+│   │   └── StudentManagerImpl.java            # Thread-safe singleton JDBC implementation
+│   └── service/
+│       ├── StudentFactory.java                # Factory pattern (domain & GUI form parsing)
+│       ├── StudentChangeEvent.java            # Observer event payload
+│       ├── StudentChangeListener.java         # Observer interface for GUI updates
+│       ├── StudentManagerDecorator.java       # Abstract Decorator base
+│       ├── AuditingStudentManagerDecorator.java # Timestamped audit/timing Decorator
+│       ├── StudentService.java                # ReadWriteLock service + GUI analytics
+│       └── SampleDataSeeder.java              # Idempotent demo data seeder
+└── test/java/com/finyak4/sms/
+    ├── domain/StudentTest.java
+    ├── database/DatabaseInfrastructureTest.java
+    ├── repository/StudentManagerImplTest.java
+    └── service/ServiceLayerTest.java
 ```
 
 ## Prerequisites & Dependencies
 
 - **Java:** JDK 25 (`maven.compiler.source` / `target` = `25`)
 - **Build tool:** Apache Maven 3.9+
-- **Dependencies (in `pom.xml`):**
+- **Dependencies (`pom.xml`):**
   - `org.xerial:sqlite-jdbc:3.45.3.0` — SQLite JDBC driver (default)
   - `org.junit.jupiter:junit-jupiter:5.10.2` — JUnit 5 (test scope)
-  - `org.jfree:jfreechart:1.5.4` — Charting library (for upcoming GUI stage)
+  - `org.jfree:jfreechart:1.5.4` — Charting library (for GUI grade charts)
 
-## Building & Generating Javadoc
+## Building, Testing & Generating Javadoc
 
 ```bash
-# Compile the project
+# Compile
 mvn compile
 
-# Generate API Javadoc (output in target/reports/apidocs or target/site/apidocs)
+# Run the full JUnit 5 test suite
+mvn test
+
+# Generate API Javadoc
 mvn javadoc:javadoc
 ```
 
@@ -52,17 +76,16 @@ mvn javadoc:javadoc
 ### Architecture Overview
 
 1. **Thread-Safe Connection Pooling (`ConnectionFactory` / `PooledConnectionFactory`):**
-   - `StudentManagerImpl` never calls `DriverManager` directly; it borrows connections from a `ConnectionFactory`.
-   - `PooledConnectionFactory` bounds concurrent connections with a fair `Semaphore`, validates idle connections with `Connection.isValid(2)`, wraps physical connections in a dynamic `Proxy` whose `close()` rolls back any uncommitted transaction and returns the connection to the pool, and enforces a single shared connection for in-memory SQLite databases (`:memory:` / `mode=memory`).
-   - All JDBC resources (`Connection`, `PreparedStatement`, `ResultSet`) are managed with `try-with-resources`.
-   - A JVM shutdown hook (`sms-database-shutdown`) closes the pool on exit, and `StudentManagerImpl.shutdown()` supports explicit graceful shutdown.
+   - `StudentManagerImpl` borrows connections from a `ConnectionFactory` (never calling `DriverManager` directly).
+   - `PooledConnectionFactory` bounds concurrent connections with a fair `Semaphore`, validates idle connections with `Connection.isValid(2)`, wraps physical connections in a dynamic `Proxy` whose `close()` rolls back uncommitted work and returns the connection to the pool, and enforces a single shared connection for in-memory SQLite databases (`:memory:` / `mode=memory`).
+   - All JDBC resources use `try-with-resources`; a JVM shutdown hook (`sms-database-shutdown`) and `StudentManagerImpl.shutdown()` guarantee graceful closure.
 
 2. **Database Portability (`DatabaseDialect` & `DatabaseConfig`):**
    - Supported JDBC URL prefixes:
-     - `jdbc:sqlite:` (default: `jdbc:sqlite:students.db`) — enables `PRAGMA foreign_keys = ON`, `PRAGMA journal_mode = WAL`, and `PRAGMA busy_timeout = 5000` on every physical connection; stores `LocalDate` as ISO-8601 text.
+     - `jdbc:sqlite:` (default: `jdbc:sqlite:students.db`) — enables `PRAGMA foreign_keys = ON`, `PRAGMA journal_mode = WAL`, and `PRAGMA busy_timeout = 5000`; stores `LocalDate` as ISO-8601 text.
      - `jdbc:mysql:` (MySQL 8.0.16+) — uses `VARCHAR(255)` for indexed/keyed text columns and `INSERT IGNORE`.
      - `jdbc:postgresql:` (PostgreSQL 9.5+) — uses `TEXT` and `ON CONFLICT (...) DO NOTHING`.
-   - To migrate to MySQL or PostgreSQL, add the vendor's JDBC driver dependency to `pom.xml` and configure the connection via JVM system properties (no code changes required):
+   - Switch databases without recompiling via JVM system properties:
 
    ```bash
    java -Dsms.db.url=jdbc:postgresql://localhost:5432/sms \
@@ -72,45 +95,39 @@ mvn javadoc:javadoc
         -cp ... com.finyak4.sms.Main
    ```
 
-3. **Transactional Parameterized CRUD & Batch Operations (`StudentManagerImpl`):**
-   - Every SQL statement uses `PreparedStatement` with bound `?` parameters to prevent SQL injection.
-   - All writes execute atomically inside transactions with automatic rollback on failure.
-   - Supported operations:
-     - `addStudent(Student)` and `addStudents(Collection<Student>)` (JDBC batch insert)
-     - `updateStudent(String, Student)` and `updateStudents(Collection<Student>)` (JDBC batch update + enrollment diff synchronization preserving existing `enrollmentGrade` values)
-     - `removeStudent(String)` (cascades to `enrollments` via `ON DELETE CASCADE`)
-     - `displayAllStudents()`, `displayAllStudents(Comparator<Student>)`, and `findStudentById(String)`
-     - `saveCourse(String, String, Integer)`, `setEnrollmentGrade(String, String, Double)`, `getCourseCredits()`, and `getEnrollmentGrades(String)`
-     - `getSchemaVersion()` and `shutdown()`
+3. **Schema Versioning & Triggers (`SchemaMigrator` / `SchemaMigrations`):**
+   - **V1:** Core tables (`students`, `courses`, `enrollments`) with `CHECK` constraints and `ON DELETE CASCADE`.
+   - **V2:** Query optimization indexes (`idx_students_name`, `idx_students_grade`, `idx_enrollments_course`).
+   - **V3:** Record `version` column on `students` (`DEFAULT 1`), incremented on every update to track changes without data loss.
+   - **V4:** `grade_statistics_cache` table + SQLite `AFTER INSERT`, `AFTER UPDATE OF grade`, and `AFTER DELETE` triggers that automatically keep student count, grade sum, and average grade cached.
 
-4. **Schema Versioning & Migrations (`SchemaMigrator` / `SchemaMigrations`):**
-   - Applied versions are tracked in the `schema_version` table (`version`, `description`, `appliedOn`).
-   - On initialization, `SchemaMigrator.migrate()` applies only pending migrations in ascending version order, each inside its own transaction.
-   - Existing migrations are never edited; future schema changes are added as new `Migration` entries (V3, V4, ...) so existing databases upgrade without data loss.
+4. **Repository & Service Features Ready for GUI:**
+   - **Parameterized CRUD & Batch Ops:** `addStudent`, `addStudents`, `updateStudent`, `updateStudentPartial`, `updateStudents`, `removeStudent`, `displayAllStudents`, `findStudentById`, `getStudentVersion`.
+   - **Search & Analytics:** `searchStudents` (SQL `LIKE` across name, ID, and course with Levenshtein fuzzy-match fallback), `calculateAverageGrade` (Java streams + IQR outlier filtering + optional course/date-range filters), `getCachedAverageGrade`, `getWeightedGPA`, and `getGradeDistribution` (for JFreeChart).
+   - **CSV Transfer:** RFC-4180 `exportStudentsToCSV` and validated, atomic `importStudentsFromCSV` using `try-with-resources`.
+   - **Concurrency & Resilience:** `ReentrantReadWriteLock` in `StudentService`, SQLite write-transaction serialization, automatic transient-lock retry, and `GlobalExceptionHandler`.
 
 ---
 
-### Database Schema (SQLite)
-
-The schema is created automatically by `SchemaMigrator` on startup. The equivalent SQL DDL is shown below for reference and manual inspection:
+### Database Schema (SQLite Reference DDL)
 
 ```sql
 PRAGMA foreign_keys = ON;
+PRAGMA journal_mode = WAL;
 
--- Schema version tracking
 CREATE TABLE IF NOT EXISTS schema_version (
     version     INTEGER PRIMARY KEY,
     description TEXT NOT NULL,
     appliedOn   TEXT NOT NULL
 );
 
--- V1: Core tables
 CREATE TABLE IF NOT EXISTS students (
     studentID      TEXT PRIMARY KEY,
     name           TEXT NOT NULL,
     age            INTEGER NOT NULL CHECK (age >= 18 AND age <= 100),
     grade          REAL NOT NULL CHECK (grade >= 0.0 AND grade <= 100.0),
-    enrollmentDate DATE NOT NULL
+    enrollmentDate DATE NOT NULL,
+    version        INTEGER NOT NULL DEFAULT 1
 );
 
 CREATE TABLE IF NOT EXISTS courses (
@@ -129,48 +146,29 @@ CREATE TABLE IF NOT EXISTS enrollments (
     FOREIGN KEY (courseCode) REFERENCES courses (courseCode) ON DELETE CASCADE
 );
 
--- V2: Query optimization indexes
--- (students.studentID, courses.courseCode, and enrollments(studentID, courseCode)
---  are already indexed via their PRIMARY KEY constraints.)
 CREATE INDEX idx_students_name      ON students (name);
 CREATE INDEX idx_students_grade     ON students (grade);
 CREATE INDEX idx_enrollments_course ON enrollments (courseCode);
-```
 
-### Sample Data Script
-
-```sql
-INSERT INTO courses (courseCode, courseName, credits) VALUES
-    ('CS101', 'Introduction to Computer Science', 6),
-    ('MATH201', 'Linear Algebra', 5),
-    ('DB301', 'Relational Database Systems', 6);
-
-INSERT INTO students (studentID, name, age, grade, enrollmentDate) VALUES
-    ('STU-001', 'Anna Nowak-Kowalska', 21, 91.50, '2025-10-01'),
-    ('STU-002', 'Jan Kowalski', 23, 84.25, '2024-10-01');
-
-INSERT INTO enrollments (studentID, courseCode, enrollmentGrade) VALUES
-    ('STU-001', 'CS101', 94.0),
-    ('STU-001', 'DB301', 89.0),
-    ('STU-002', 'CS101', 82.0),
-    ('STU-002', 'MATH201', 86.5);
+CREATE TABLE IF NOT EXISTS grade_statistics_cache (
+    id           INTEGER PRIMARY KEY CHECK (id = 1),
+    studentCount INTEGER NOT NULL DEFAULT 0,
+    gradeSum     REAL NOT NULL DEFAULT 0.0,
+    averageGrade REAL NOT NULL DEFAULT 0.0
+);
 ```
 
 ### Backup & Restore Procedures (SQLite)
 
-- **Online backup (safe while the application is idle or closed):**
-  ```bash
-  sqlite3 students.db ".backup 'students-backup.db'"
-  ```
-- **SQL dump (portable across SQLite/MySQL/PostgreSQL with minor adjustments):**
-  ```bash
-  sqlite3 students.db .dump > students-backup.sql
-  ```
-- **Restore from backup:**
-  ```bash
-  # From binary backup
-  cp students-backup.db students.db
+```bash
+# Online binary backup
+sqlite3 students.db ".backup 'students-backup.db'"
 
-  # Or from SQL dump
-  sqlite3 students.db < students-backup.sql
-  ```
+# Portable SQL dump
+sqlite3 students.db .dump > students-backup.sql
+
+# Restore from backup
+cp students-backup.db students.db
+# or:
+sqlite3 students.db < students-backup.sql
+```

@@ -64,6 +64,73 @@ public final class SchemaMigrations {
                     "CREATE INDEX idx_students_grade ON students (grade)",
                     "CREATE INDEX idx_enrollments_course ON enrollments (courseCode)"));
 
+    /**
+     * Version 3: adds an integer {@code version} column to {@code students} so every update
+     * increments the record version and tracks changes without losing existing rows.
+     */
+    private static final Migration V3_STUDENT_VERSIONING = new Migration(3,
+            "Add record version column to students for change tracking",
+            dialect -> List.of(
+                    "ALTER TABLE students ADD COLUMN version INTEGER NOT NULL DEFAULT 1"));
+
+    /**
+     * Version 4: creates a single-row {@code grade_statistics_cache} table and (on SQLite)
+     * database triggers that automatically recompute student count, grade sum, and average
+     * grade whenever {@code students} changes.
+     */
+    private static final Migration V4_AVERAGE_GRADE_CACHE_TRIGGERS = new Migration(4,
+            "Add average grade cache table and automatic update triggers",
+            dialect -> {
+                List<String> statements = new java.util.ArrayList<>();
+                statements.add("""
+                        CREATE TABLE IF NOT EXISTS grade_statistics_cache (
+                            id           INTEGER PRIMARY KEY CHECK (id = 1),
+                            studentCount INTEGER NOT NULL DEFAULT 0,
+                            gradeSum     REAL NOT NULL DEFAULT 0.0,
+                            averageGrade REAL NOT NULL DEFAULT 0.0
+                        )""");
+                statements.add("""
+                        INSERT INTO grade_statistics_cache (id, studentCount, gradeSum, averageGrade)
+                        SELECT 1,
+                               COUNT(*),
+                               COALESCE(SUM(grade), 0.0),
+                               COALESCE(AVG(grade), 0.0)
+                        FROM students""");
+                if (dialect == DatabaseDialect.SQLITE) {
+                    statements.add("""
+                            CREATE TRIGGER trg_students_after_insert
+                            AFTER INSERT ON students
+                            BEGIN
+                                UPDATE grade_statistics_cache
+                                SET studentCount = (SELECT COUNT(*) FROM students),
+                                    gradeSum     = (SELECT COALESCE(SUM(grade), 0.0) FROM students),
+                                    averageGrade = (SELECT COALESCE(AVG(grade), 0.0) FROM students)
+                                WHERE id = 1;
+                            END""");
+                    statements.add("""
+                            CREATE TRIGGER trg_students_after_update
+                            AFTER UPDATE OF grade ON students
+                            BEGIN
+                                UPDATE grade_statistics_cache
+                                SET studentCount = (SELECT COUNT(*) FROM students),
+                                    gradeSum     = (SELECT COALESCE(SUM(grade), 0.0) FROM students),
+                                    averageGrade = (SELECT COALESCE(AVG(grade), 0.0) FROM students)
+                                WHERE id = 1;
+                            END""");
+                    statements.add("""
+                            CREATE TRIGGER trg_students_after_delete
+                            AFTER DELETE ON students
+                            BEGIN
+                                UPDATE grade_statistics_cache
+                                SET studentCount = (SELECT COUNT(*) FROM students),
+                                    gradeSum     = (SELECT COALESCE(SUM(grade), 0.0) FROM students),
+                                    averageGrade = (SELECT COALESCE(AVG(grade), 0.0) FROM students)
+                                WHERE id = 1;
+                            END""");
+                }
+                return statements;
+            });
+
     /** Prevents instantiation of this constants holder. */
     private SchemaMigrations() {
     }
@@ -74,7 +141,11 @@ public final class SchemaMigrations {
      * @return an immutable list of migrations
      */
     public static List<Migration> all() {
-        return List.of(V1_INITIAL_SCHEMA, V2_QUERY_INDEXES);
+        return List.of(
+                V1_INITIAL_SCHEMA,
+                V2_QUERY_INDEXES,
+                V3_STUDENT_VERSIONING,
+                V4_AVERAGE_GRADE_CACHE_TRIGGERS);
     }
 
     /**
